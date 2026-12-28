@@ -1,0 +1,18 @@
+# Inputs come from the hifiasm-vs-truth project (github.com/lera-sy/hifiasm-vs-truth):
+#   keep/{trio}/{mode}.{hap}.fa.gz(.fai/.gzi)   the 12 assembly haplotypes
+#   keep/{trio}/{paternal,maternal}.fa.gz(...)  the truth / reference haplotypes (+ names.tsv)
+#   reads: the 30x child HiFi reads used for the assemblies
+paths:
+  keep: "${VSC_DATA}/hvt_keep"
+  reads: "${VSC_SCRATCH_GPFS1}/hvt/work/{trio}/reads/child.hifi.fq.gz"
+  work: "${VSC_SCRATCH_GPFS1}/aem"
+  bam: "${VSC_SCRATCH_LUSTRE1}/aem/bam"      # read alignments are large: Lustre
+
+trios: [HG002, KSA001]
+modes: [trio, hifi_only, hic]
+window: 10000
+
+# Low-confidence regions of the truth, excluded from labels. N runs of every truth are
+# added automatically; HG002 also has the official Q100 issue list (chr1_PATERNAL names).
+truth_issues:
+  HG002: https://s3-us-west-2.amazonaws.com/human-pangenomics/T2T/HG002/assemblies/annotation/assemblyissues/hg002v1.1_issues.v4.bed

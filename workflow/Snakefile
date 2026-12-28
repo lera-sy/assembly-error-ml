@@ -1,0 +1,54 @@
+"""assembly-error-ml
+
+Can a model learn where a genome assembly is wrong, from signals available without a truth?
+Labels come from aligning hifiasm assemblies (hifiasm-vs-truth project) to finished T2T
+genomes; features come from mapping the child's own HiFi reads back to each assembly.
+"""
+import os
+
+configfile: "config/config.yaml"
+
+
+def _expand(p):
+    out = os.path.expandvars(p)
+    if "$" in out:
+        raise ValueError(f"Unset environment variable in config path: {p}")
+    return out
+
+
+P = {k: _expand(v) for k, v in config["paths"].items()}
+KEEP, WORK, BAM = P["keep"], P["work"], P["bam"]
+TRIOS = config["trios"]
+MODES = config["modes"]
+HAPS = ["hap1", "hap2"]
+REFS = ["paternal", "maternal"]
+
+
+wildcard_constraints:
+    trio="[A-Za-z0-9]+",
+    mode="|".join(MODES),
+    hap="hap1|hap2",
+    ref="paternal|maternal",
+
+
+include: "rules/labels.smk"
+include: "rules/mapping.smk"
+
+
+rule labels:
+    """Phase 1a: truth labels per 10 kb window of every assembly haplotype."""
+    input:
+        expand(f"{WORK}/labels/{{trio}}.{{mode}}.{{hap}}.windows.tsv.gz", trio=TRIOS, mode=MODES, hap=HAPS),
+
+
+rule map_reads:
+    """Phase 1b: child HiFi reads mapped to both haplotypes of every assembly (feature input)."""
+    input:
+        expand(f"{BAM}/{{trio}}.{{mode}}.bam.bai", trio=TRIOS, mode=MODES),
+
+
+rule all:
+    default_target: True
+    input:
+        rules.labels.input,
+        rules.map_reads.input,

@@ -1,0 +1,18 @@
+# Snakemake (>=8) profile for VSC KU Leuven with snakemake-executor-plugin-slurm.
+# Each rule is its own Slurm job; the controller (slurm/run_snakemake.slurm) is a small long job.
+executor: slurm
+jobs: 30
+use-conda: true
+latency-wait: 120
+retries: 1
+rerun-incomplete: true
+rerun-triggers: mtime
+keep-going: true
+printshellcmds: true
+
+default-resources:
+  slurm_account: YOUR_SLURM_ACCOUNT   # set to your VSC credit account
+  slurm_partition: batch
+  slurm_cluster: wice
+  runtime: 120
+  mem_mb: 4000

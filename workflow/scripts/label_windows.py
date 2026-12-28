@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Truth labels for fixed windows of an assembly haplotype, in ASSEMBLY coordinates.
+
+Inputs are the alignments of one assembly haplotype (query) to the two truth haplotypes
+(targets), made with `minimap2 -cx asm5 --cs`. Only primary alignments (tp:A:P) are used.
+
+Per assembly contig, the *matched* truth haplotype is the one with more matching bases;
+the other one is the *other parent*. For every window the script counts
+
+  aligned_bp      bases aligned to the matched truth
+  unaligned_bp    bases aligned to neither truth haplotype
+  dup_bp          bases whose matched-truth position is also covered by another alignment
+                  of this assembly haplotype (false duplication / haplotig not purged)
+  issue_bp        bases aligned to a low-confidence region of the truth (--issues BEDs)
+  snv_err         substitutions vs the matched truth that are NOT the other parent's base
+  snv_phase       substitutions vs the matched truth where the other parent's alignment
+                  shows a match: the assembly carries the other parent's base
+  indel_err       indels vs the matched truth with no indel in the other parent within 5 bp
+  indel_phase     indels vs the matched truth where the other parent matches there
+                  (ambiguous in homopolymers; kept separate from SNVs)
+
+Usage:
+  label_windows.py --fai ASM.fa.gz.fai --paf paternal=P.paf.gz --paf maternal=M.paf.gz
+      [--issues paternal=P.bed --issues maternal=M.bed] --window 10000 --label NAME --out OUT.tsv.gz
+"""
+import argparse
+import bisect
+import gzip
+import re
+import sys
+from collections import defaultdict
+
+CS_OP = re.compile(r"(:\d+|\*[a-zA-Z][a-zA-Z]|[+-][a-zA-Z]+)")
+
+
+def op(path, mode="rt"):
+    return gzip.open(path, mode) if path.endswith(".gz") else open(path, mode)
+
+
+class Aln:
+    __slots__ = ("q", "qs", "qe", "strand", "t", "ts", "te", "matches", "subs", "indels", "cs")
+
+    def __init__(self, f):
+        self.q, self.qs, self.qe, self.strand = f[0], int(f[2]), int(f[3]), f[4]
+        self.t, self.ts, self.te = f[5], int(f[7]), int(f[8])
+        self.matches = int(f[9])
+        self.cs = next((x[5:] for x in f[12:] if x.startswith("cs:Z:")), None)
+        if self.cs is None:
+            raise SystemExit("PAF has no cs tag; align with minimap2 --cs")
+        self.subs, self.indels = [], []
+
+    def walk(self):
+        """Query positions (0-based, forward strand of the query) of substitutions and indels."""
+        t = self.ts
+        fwd = self.strand == "+"
+        q = self.qs if fwd else self.qe - 1
+        step = 1 if fwd else -1
+        for tok in CS_OP.findall(self.cs):
+            c = tok[0]
+            if c == ":":
+                n = int(tok[1:])
+                t += n
+                q += step * n
+            elif c == "*":
+                self.subs.append(q)
+                t += 1
+                q += step
+            elif c == "+":  # bases in the query only
+                n = len(tok) - 1
+                self.indels.append(q if fwd else q - n + 1)
+                q += step * n
+            else:  # '-' bases in the target only
+                self.indels.append(q if fwd else q + 1)
+                t += len(tok) - 1
+        self.cs = None  # free memory
+
+    def t2q(self, t):
+        """Linear projection of a target position onto the query (good to ~bp at 10 kb scale)."""
+        frac = (t - self.ts) / max(1, self.te - self.ts)
+        span = self.qe - self.qs
+        return int(self.qs + frac * span) if self.strand == "+" else int(self.qe - frac * span)
+
+
+def read_paf(path):
+    out = defaultdict(list)
+    with op(path) as fh:
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if "tp:A:P" not in f[12:]:
+                continue
+            a = Aln(f)
+            a.walk()
+            out[a.q].append(a)
+    return out
+
+
+def read_bed(path):
+    iv = defaultdict(list)
+    if path:
+        with op(path) as fh:
+            for line in fh:
+                if not line.strip() or line.startswith(("#", "track")):
+                    continue
+                f = line.split("\t")
+                iv[f[0]].append((int(f[1]), int(f[2])))
+    return {c: sorted(v) for c, v in iv.items()}
+
+
+def merge(iv):
+    out = []
+    for s, e in sorted(iv):
+        if out and s <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return out
+
+
+def covered(merged, p):
+    k = bisect.bisect_right([s for s, _ in merged], p) - 1
+    return k >= 0 and p < merged[k][1]
+
+
+def target_depth2(alns):
+    """Target intervals covered by >= 2 alignments (per target sequence)."""
+    ev = defaultdict(list)
+    for a in alns:
+        ev[a.t] += [(a.ts, 1), (a.te, -1)]
+    out = defaultdict(list)
+    for t, e in ev.items():
+        d, start = 0, None
+        for pos, x in sorted(e):
+            d += x
+            if d >= 2 and start is None:
+                start = pos
+            elif d < 2 and start is not None:
+                if pos > start:
+                    out[t].append((start, pos))
+                start = None
+    return out
+
+
+def project(a, tiv):
+    """Query intervals of alignment a that align to the given target intervals."""
+    res = []
+    for s, e in tiv.get(a.t, []):
+        s, e = max(s, a.ts), min(e, a.te)
+        if s < e:
+            q1, q2 = sorted((a.t2q(s), a.t2q(e)))
+            res.append((q1, q2))
+    return res
+
+
+def add_interval(arr, s, e, w):
+    """Add the bases of [s, e) to per-window counters arr."""
+    while s < e:
+        k = s // w
+        nxt = min(e, (k + 1) * w)
+        arr[k] += nxt - s
+        s = nxt
+
+
+def main(a):
+    lengths = {}
+    with open(a.fai) as fh:
+        for line in fh:
+            f = line.split("\t")
+            lengths[f[0]] = int(f[1])
+    pafs = dict(x.split("=", 1) for x in a.paf)
+    if set(pafs) != {"paternal", "maternal"}:
+        sys.exit("give --paf paternal=... --paf maternal=...")
+    issues = {k: read_bed(v) for k, v in (x.split("=", 1) for x in (a.issues or []))}
+    aln = {k: read_paf(v) for k, v in pafs.items()}
+
+    # matched truth per contig, then false duplications among contigs matched to each truth
+    matched = {}
+    for c in lengths:
+        m = {k: sum(x.matches for x in aln[k].get(c, [])) for k in aln}
+        matched[c] = max(m, key=m.get) if max(m.values()) > 0 else None
+    dup = {}
+    for k in aln:
+        alns = [x for c, xs in aln[k].items() if matched.get(c) == k for x in xs]
+        dup[k] = target_depth2(alns)
+
+    W = a.window
+    cols = ["aligned_bp", "unaligned_bp", "dup_bp", "issue_bp", "snv_err", "snv_phase",
+            "indel_err", "indel_phase"]
+    with gzip.open(a.out, "wt") as fh:
+        fh.write("\t".join(["label", "contig", "start", "end", "matched_truth"] + cols) + "\n")
+        for c, L in lengths.items():
+            n = (L + W - 1) // W
+            cnt = {x: [0] * n for x in cols}
+            mt = matched[c]
+            if mt is not None:
+                other = "maternal" if mt == "paternal" else "paternal"
+                m_alns = aln[mt].get(c, [])
+                o_alns = aln[other].get(c, [])
+                o_cov = merge([(x.qs, x.qe) for x in o_alns])
+                o_subs = set(p for x in o_alns for p in x.subs)
+                o_ind = sorted(p for x in o_alns for p in x.indels)
+                m_cov = merge([(x.qs, x.qe) for x in m_alns])
+                for s, e in m_cov:
+                    add_interval(cnt["aligned_bp"], s, e, W)
+                any_cov = merge([(s, e) for s, e in m_cov] + [(s, e) for s, e in o_cov])
+                pos = 0
+                for s, e in any_cov + [[L, L]]:
+                    add_interval(cnt["unaligned_bp"], pos, s, W)
+                    pos = max(pos, e)
+                for x in m_alns:
+                    for s, e in merge(project(x, dup[mt])):
+                        add_interval(cnt["dup_bp"], s, e, W)
+                    for s, e in merge(project(x, issues.get(mt, {}))):
+                        add_interval(cnt["issue_bp"], s, e, W)
+                    for p in x.subs:
+                        ph = covered(o_cov, p) and p not in o_subs
+                        cnt["snv_phase" if ph else "snv_err"][p // W] += 1
+                    for p in x.indels:
+                        k = bisect.bisect_left(o_ind, p - 5)
+                        near = k < len(o_ind) and o_ind[k] <= p + 5
+                        ph = covered(o_cov, p) and not near
+                        cnt["indel_phase" if ph else "indel_err"][p // W] += 1
+            else:
+                add_interval(cnt["unaligned_bp"], 0, L, W)
+            for i in range(n):
+                s, e = i * W, min(L, (i + 1) * W)
+                fh.write("\t".join([a.label, c, str(s), str(e), mt or "none"]
+                                   + [str(min(cnt[x][i], e - s)) if x.endswith("_bp") else str(cnt[x][i])
+                                      for x in cols]) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--fai", required=True)
+    p.add_argument("--paf", action="append", required=True)
+    p.add_argument("--issues", action="append")
+    p.add_argument("--window", type=int, default=10000)
+    p.add_argument("--label", required=True)
+    p.add_argument("--out", required=True)
+    sys.exit(main(p.parse_args()))
