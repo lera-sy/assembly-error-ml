@@ -56,7 +56,13 @@ def run(tmp_path, rng):
     c2 = rc("".join(c2f))
     # contig 3: duplicate of paternal [60k,80k) plus 15 kb of junk
     c3 = pat[60_000:80_000] + "".join(rng.choice("ACGT") for _ in range(15_000))
-    q = {"c1": c1, "c2": c2, "c3": c3}
+    # contig 4: an 8 kb piece (shorter than --min-aln) with two het sites swapped: not scored
+    c4 = list(pat[150_000:158_000])
+    sw4 = [p for p in het if 150_000 <= p < 158_000][:2]
+    for p in sw4:
+        c4[p - 150_000] = mat[p]
+    c4 = "".join(c4)
+    q = {"c1": c1, "c2": c2, "c3": c3, "c4": c4}
     with open(tmp_path / "asm.fai", "w") as fh:
         for k, v in q.items():
             fh.write(f"{k}\t{len(v)}\t0\t0\t0\n")
@@ -91,3 +97,5 @@ def test_labels(tmp_path):
     assert got == want
     assert s("c3", "unaligned_bp") >= 14_000                        # the junk tail
     assert s("c3", "dup_bp") >= 18_000                              # duplicated paternal segment
+    assert s("c4", "snv_phase") == 0 and s("c4", "scored_bp") == 0   # short alignment: not scored
+    assert s("c1", "scored_bp") >= 99_000

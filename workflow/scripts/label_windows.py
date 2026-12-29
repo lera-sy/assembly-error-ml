@@ -5,7 +5,10 @@ Inputs are the alignments of one assembly haplotype (query) to the two truth hap
 (targets), made with `minimap2 -cx asm5 --cs`. Only primary alignments (tp:A:P) are used.
 
 Per assembly contig, the *matched* truth haplotype is the one with more matching bases;
-the other one is the *other parent*. For every window the script counts
+the other one is the *other parent*. Like `paftools.js call -l 10000 -L 10000`, differences
+are only scored at query bases covered by exactly ONE alignment of at least --min-aln bp to
+the truth in question (otherwise short, divergent alignments in satellites and duplications
+turn random mismatches into fake phasing differences). For every window the script counts
 
   aligned_bp      bases aligned to the matched truth
   unaligned_bp    bases aligned to neither truth haplotype
@@ -18,6 +21,9 @@ the other one is the *other parent*. For every window the script counts
   indel_err       indels vs the matched truth with no indel in the other parent within 5 bp
   indel_phase     indels vs the matched truth where the other parent matches there
                   (ambiguous in homopolymers; kept separate from SNVs)
+  scored_bp       bases where differences vs the matched truth were scored (single, long alignment)
+  multi_bp        bases covered by >= 2 alignments to the matched truth (not scored)
+  m_subs_all      all substitutions vs the matched truth, scored or not (divergence indicator)
 
 Usage:
   label_windows.py --fai ASM.fa.gz.fai --paf paternal=P.paf.gz --paf maternal=M.paf.gz
@@ -116,9 +122,37 @@ def merge(iv):
     return out
 
 
+def intersect(a, b):
+    out, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        s, e = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if s < e:
+            out.append([s, e])
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
 def covered(merged, p):
     k = bisect.bisect_right([s for s, _ in merged], p) - 1
     return k >= 0 and p < merged[k][1]
+
+
+def depth_intervals(iv):
+    """(depth1, depth2plus) merged query intervals from a list of (s, e)."""
+    ev = sorted([(s, 1) for s, e in iv] + [(e, -1) for s, e in iv])
+    one, many, d, last = [], [], 0, None
+    for pos, x in ev:
+        if last is not None and pos > last:
+            if d == 1:
+                one.append([last, pos])
+            elif d >= 2:
+                many.append([last, pos])
+        d += x
+        last = pos
+    return merge(one), merge(many)
 
 
 def target_depth2(alns):
@@ -184,7 +218,7 @@ def main(a):
 
     W = a.window
     cols = ["aligned_bp", "unaligned_bp", "dup_bp", "issue_bp", "snv_err", "snv_phase",
-            "indel_err", "indel_phase"]
+            "indel_err", "indel_phase", "scored_bp", "multi_bp", "m_subs_all"]
     with gzip.open(a.out, "wt") as fh:
         fh.write("\t".join(["label", "contig", "start", "end", "matched_truth"] + cols) + "\n")
         for c, L in lengths.items():
@@ -196,28 +230,44 @@ def main(a):
                 m_alns = aln[mt].get(c, [])
                 o_alns = aln[other].get(c, [])
                 o_cov = merge([(x.qs, x.qe) for x in o_alns])
+                m_cov = merge([(x.qs, x.qe) for x in m_alns])
+                # scorable: covered once, by a long alignment (as paftools call -l/-L)
+                m_one, m_many = depth_intervals([(x.qs, x.qe) for x in m_alns])
+                o_one, _ = depth_intervals([(x.qs, x.qe) for x in o_alns])
+                m_long = merge([(x.qs, x.qe) for x in m_alns if x.qe - x.qs >= a.min_aln])
+                o_long = merge([(x.qs, x.qe) for x in o_alns if x.qe - x.qs >= a.min_aln])
+                m_ok = intersect(m_one, m_long)
+                o_ok = intersect(o_one, o_long)
                 o_subs = set(p for x in o_alns for p in x.subs)
                 o_ind = sorted(p for x in o_alns for p in x.indels)
-                m_cov = merge([(x.qs, x.qe) for x in m_alns])
-                for s, e in m_cov:
-                    add_interval(cnt["aligned_bp"], s, e, W)
-                any_cov = merge([(s, e) for s, e in m_cov] + [(s, e) for s, e in o_cov])
+                for s_, e_ in m_cov:
+                    add_interval(cnt["aligned_bp"], s_, e_, W)
+                for s_, e_ in m_ok:
+                    add_interval(cnt["scored_bp"], s_, e_, W)
+                for s_, e_ in m_many:
+                    add_interval(cnt["multi_bp"], s_, e_, W)
+                any_cov = merge(m_cov + o_cov)
                 pos = 0
-                for s, e in any_cov + [[L, L]]:
-                    add_interval(cnt["unaligned_bp"], pos, s, W)
-                    pos = max(pos, e)
+                for s_, e_ in any_cov + [[L, L]]:
+                    add_interval(cnt["unaligned_bp"], pos, s_, W)
+                    pos = max(pos, e_)
                 for x in m_alns:
-                    for s, e in merge(project(x, dup[mt])):
-                        add_interval(cnt["dup_bp"], s, e, W)
-                    for s, e in merge(project(x, issues.get(mt, {}))):
-                        add_interval(cnt["issue_bp"], s, e, W)
+                    for s_, e_ in merge(project(x, dup[mt])):
+                        add_interval(cnt["dup_bp"], s_, e_, W)
+                    for s_, e_ in merge(project(x, issues.get(mt, {}))):
+                        add_interval(cnt["issue_bp"], s_, e_, W)
                     for p in x.subs:
-                        ph = covered(o_cov, p) and p not in o_subs
+                        cnt["m_subs_all"][p // W] += 1
+                        if not covered(m_ok, p):
+                            continue
+                        ph = covered(o_ok, p) and p not in o_subs
                         cnt["snv_phase" if ph else "snv_err"][p // W] += 1
                     for p in x.indels:
+                        if not covered(m_ok, p):
+                            continue
                         k = bisect.bisect_left(o_ind, p - 5)
                         near = k < len(o_ind) and o_ind[k] <= p + 5
-                        ph = covered(o_cov, p) and not near
+                        ph = covered(o_ok, p) and not near
                         cnt["indel_phase" if ph else "indel_err"][p // W] += 1
             else:
                 add_interval(cnt["unaligned_bp"], 0, L, W)
@@ -235,6 +285,7 @@ if __name__ == "__main__":
     p.add_argument("--paf", action="append", required=True)
     p.add_argument("--issues", action="append")
     p.add_argument("--window", type=int, default=10000)
+    p.add_argument("--min-aln", type=int, default=10000)
     p.add_argument("--label", required=True)
     p.add_argument("--out", required=True)
     sys.exit(main(p.parse_args()))
