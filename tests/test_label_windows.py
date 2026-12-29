@@ -55,7 +55,12 @@ def run(tmp_path, rng):
         c2f[p] = {"A": "G", "C": "T", "G": "A", "T": "C"}[c2f[p]]
     c2 = rc("".join(c2f))
     # contig 3: duplicate of paternal [60k,80k) plus 15 kb of junk
-    c3 = pat[60_000:80_000] + "".join(rng.choice("ACGT") for _ in range(15_000))
+    # (it carries the MATERNAL base at its het sites: as a duplicate, it must not be scored)
+    c3 = list(pat[60_000:80_000])
+    for p in het:
+        if 60_000 <= p < 80_000:
+            c3[p - 60_000] = mat[p]
+    c3 = "".join(c3) + "".join(rng.choice("ACGT") for _ in range(15_000))
     # contig 4: an 8 kb piece (shorter than --min-aln) with two het sites swapped: not scored
     c4 = list(pat[150_000:158_000])
     sw4 = [p for p in het if 150_000 <= p < 158_000][:2]
@@ -87,9 +92,10 @@ def test_labels(tmp_path):
     s = lambda c, k: sum(int(r[k]) for r in by[c])
     assert {r["matched_truth"] for r in by["c1"]} == {"paternal"}
     assert {r["matched_truth"] for r in by["c2"]} == {"maternal"}
-    assert s("c1", "snv_phase") == len(swaps)
+    # c1's [60k, 80k) is duplicated by c3, so differences there are not scored
+    assert s("c1", "snv_phase") == len([p for p in swaps if not 60_000 <= p < 80_000])
     assert int(by["c1"][0]["snv_phase"]) == 5                       # the five swaps in window 0
-    assert s("c1", "snv_err") == len(errs)
+    assert s("c1", "snv_err") == len([p for p in errs if not 60_000 <= p < 80_000])
     assert s("c2", "snv_err") == len(e2) and s("c2", "snv_phase") == 0   # reversed contig
     L2 = 100_000                                                    # positions land in the right windows
     want = sorted((L2 - 1 - p) // 10_000 for p in e2)
@@ -97,5 +103,7 @@ def test_labels(tmp_path):
     assert got == want
     assert s("c3", "unaligned_bp") >= 14_000                        # the junk tail
     assert s("c3", "dup_bp") >= 18_000                              # duplicated paternal segment
+    assert s("c3", "snv_phase") == 0                                # duplicate copy: not scored
     assert s("c4", "snv_phase") == 0 and s("c4", "scored_bp") == 0   # short alignment: not scored
-    assert s("c1", "scored_bp") >= 99_000
+    assert 79_000 <= s("c1", "scored_bp") <= 81_000                  # all but the duplicated 20 kb
+    assert s("c1", "dup_bp") >= 19_000                              # both copies are marked

@@ -6,14 +6,16 @@ Inputs are the alignments of one assembly haplotype (query) to the two truth hap
 
 Per assembly contig, the *matched* truth haplotype is the one with more matching bases;
 the other one is the *other parent*. Like `paftools.js call -l 10000 -L 10000`, differences
-are only scored at query bases covered by exactly ONE alignment of at least --min-aln bp to
-the truth in question (otherwise short, divergent alignments in satellites and duplications
+are only scored at query bases covered by exactly ONE alignment (MAPQ >= --min-mapq, at least
+--min-aln bp) to the truth in question, and whose truth position is hit by only one alignment
+of the whole assembly haplotype (otherwise short, divergent alignments in satellites and duplications
 turn random mismatches into fake phasing differences). For every window the script counts
 
   aligned_bp      bases aligned to the matched truth
   unaligned_bp    bases aligned to neither truth haplotype
-  dup_bp          bases whose matched-truth position is also covered by another alignment
-                  of this assembly haplotype (false duplication / haplotig not purged)
+  dup_bp          bases whose matched-truth position is also hit by another alignment of this
+                  assembly haplotype (false duplication, incl. the other parent's copy left in);
+                  both copies are marked
   issue_bp        bases aligned to a low-confidence region of the truth (--issues BEDs)
   snv_err         substitutions vs the matched truth that are NOT the other parent's base
   snv_phase       substitutions vs the matched truth where the other parent's alignment
@@ -44,12 +46,13 @@ def op(path, mode="rt"):
 
 
 class Aln:
-    __slots__ = ("q", "qs", "qe", "strand", "t", "ts", "te", "matches", "subs", "indels", "cs")
+    __slots__ = ("q", "qs", "qe", "strand", "t", "ts", "te", "matches", "mapq", "subs", "indels", "cs")
 
     def __init__(self, f):
         self.q, self.qs, self.qe, self.strand = f[0], int(f[2]), int(f[3]), f[4]
         self.t, self.ts, self.te = f[5], int(f[7]), int(f[8])
         self.matches = int(f[9])
+        self.mapq = int(f[11])
         self.cs = next((x[5:] for x in f[12:] if x.startswith("cs:Z:")), None)
         if self.cs is None:
             raise SystemExit("PAF has no cs tag; align with minimap2 --cs")
@@ -135,8 +138,33 @@ def intersect(a, b):
     return out
 
 
+def subtract(a, b):
+    """merged intervals a minus merged intervals b"""
+    out, j = [], 0
+    for s, e in a:
+        cur = s
+        while j < len(b) and b[j][1] <= cur:
+            j += 1
+        k = j
+        while k < len(b) and b[k][0] < e:
+            if b[k][0] > cur:
+                out.append([cur, b[k][0]])
+            cur = max(cur, b[k][1])
+            k += 1
+        if cur < e:
+            out.append([cur, e])
+    return out
+
+
+_STARTS = {}
+
+
 def covered(merged, p):
-    k = bisect.bisect_right([s for s, _ in merged], p) - 1
+    key = id(merged)
+    st = _STARTS.get(key)
+    if st is None or len(st) != len(merged):
+        st = _STARTS[key] = [s for s, _ in merged]
+    k = bisect.bisect_right(st, p) - 1
     return k >= 0 and p < merged[k][1]
 
 
@@ -211,10 +239,11 @@ def main(a):
     for c in lengths:
         m = {k: sum(x.matches for x in aln[k].get(c, [])) for k in aln}
         matched[c] = max(m, key=m.get) if max(m.values()) > 0 else None
-    dup = {}
-    for k in aln:
-        alns = [x for c, xs in aln[k].items() if matched.get(c) == k for x in xs]
-        dup[k] = target_depth2(alns)
+    # Truth positions hit by >= 2 alignments of this assembly haplotype, whatever contig they
+    # come from. A properly phased haplotype hits each truth locus once (in both truths), so
+    # this marks duplications, including the other parent's copy left in this haplotype.
+    # As in paftools call, differences there are not scored.
+    dup_all = {k: target_depth2([x for xs in aln[k].values() for x in xs]) for k in aln}
 
     W = a.window
     cols = ["aligned_bp", "unaligned_bp", "dup_bp", "issue_bp", "snv_err", "snv_phase",
@@ -234,10 +263,13 @@ def main(a):
                 # scorable: covered once, by a long alignment (as paftools call -l/-L)
                 m_one, m_many = depth_intervals([(x.qs, x.qe) for x in m_alns])
                 o_one, _ = depth_intervals([(x.qs, x.qe) for x in o_alns])
-                m_long = merge([(x.qs, x.qe) for x in m_alns if x.qe - x.qs >= a.min_aln])
-                o_long = merge([(x.qs, x.qe) for x in o_alns if x.qe - x.qs >= a.min_aln])
-                m_ok = intersect(m_one, m_long)
-                o_ok = intersect(o_one, o_long)
+                good = lambda x: x.qe - x.qs >= a.min_aln and x.mapq >= a.min_mapq
+                m_long = merge([(x.qs, x.qe) for x in m_alns if good(x)])
+                o_long = merge([(x.qs, x.qe) for x in o_alns if good(x)])
+                m_multi_t = merge([iv for x in m_alns for iv in project(x, dup_all[mt])])
+                o_multi_t = merge([iv for x in o_alns for iv in project(x, dup_all[other])])
+                m_ok = subtract(intersect(m_one, m_long), m_multi_t)
+                o_ok = subtract(intersect(o_one, o_long), o_multi_t)
                 o_subs = set(p for x in o_alns for p in x.subs)
                 o_ind = sorted(p for x in o_alns for p in x.indels)
                 for s_, e_ in m_cov:
@@ -252,7 +284,7 @@ def main(a):
                     add_interval(cnt["unaligned_bp"], pos, s_, W)
                     pos = max(pos, e_)
                 for x in m_alns:
-                    for s_, e_ in merge(project(x, dup[mt])):
+                    for s_, e_ in merge(project(x, dup_all[mt])):
                         add_interval(cnt["dup_bp"], s_, e_, W)
                     for s_, e_ in merge(project(x, issues.get(mt, {}))):
                         add_interval(cnt["issue_bp"], s_, e_, W)
@@ -286,6 +318,7 @@ if __name__ == "__main__":
     p.add_argument("--issues", action="append")
     p.add_argument("--window", type=int, default=10000)
     p.add_argument("--min-aln", type=int, default=10000)
+    p.add_argument("--min-mapq", type=int, default=5)
     p.add_argument("--label", required=True)
     p.add_argument("--out", required=True)
     sys.exit(main(p.parse_args()))
