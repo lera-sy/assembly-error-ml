@@ -10,7 +10,7 @@ haplotypes: 2 trios (HG002, KSA001) × 3 phasing modes (HiFi-only, trio, Hi-C). 
 finished T2T genomes, so every base of every assembly can be labelled correct or wrong. This
 project turns that into a supervised learning problem.
 
-**Status: Phase 1 (labels and read mapping).** Results and write-up follow.
+**Status: Phase 1 (labels, read mapping) done; Phase 2 (features) in progress.** Results and write-up follow.
 
 ## Plan
 
@@ -35,6 +35,7 @@ The workflow uses the files kept from hifiasm-vs-truth (`config/config.yaml`, se
 ```bash
 # set your Slurm account in profiles/vsc/config.yaml and slurm/run_snakemake.slurm
 snakemake labels --profile profiles/vsc -n
-sbatch --clusters=wice slurm/run_snakemake.slurm labels map_reads
-pytest -q tests            # synthetic check of the labelling (needs mappy)
+sbatch --clusters=wice slurm/run_snakemake.slurm labels map_reads   # Phase 1
+sbatch --clusters=wice slurm/run_snakemake.slurm features           # Phase 2
+pytest -q tests            # synthetic checks of labels and features (needs mappy, pysam)
 ```

@@ -1,0 +1,8 @@
+channels: [conda-forge, bioconda]
+dependencies:
+  - python>=3.10
+  - pysam>=0.22
+  - mosdepth>=0.3.8
+  - bcftools>=1.19
+  - samtools>=1.19
+  - htslib>=1.19

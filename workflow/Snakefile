@@ -33,6 +33,7 @@ wildcard_constraints:
 
 include: "rules/labels.smk"
 include: "rules/mapping.smk"
+include: "rules/features.smk"
 
 
 rule labels:
@@ -47,8 +48,15 @@ rule map_reads:
         expand(f"{BAM}/{{trio}}.{{mode}}.bam.bai", trio=TRIOS, mode=MODES),
 
 
+rule features:
+    """Phase 2: one table per assembly haplotype with labels + reference-free features."""
+    input:
+        expand(f"{WORK}/dataset/{{trio}}.{{mode}}.{{hap}}.tsv.gz", trio=TRIOS, mode=MODES, hap=HAPS),
+
+
 rule all:
     default_target: True
     input:
         rules.labels.input,
         rules.map_reads.input,
+        rules.features.input,
