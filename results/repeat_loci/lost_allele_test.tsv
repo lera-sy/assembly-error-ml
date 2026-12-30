@@ -1,0 +1,7 @@
+group	feature	n_lost	n_other	median_lost	median_other	mean_diff	p_perm
+all	mapq0_rate	36	601	0.6667	0.0000	0.5225	5e-05
+all	max_indel_share	36	601	0.1771	0.0000	0.1613	5e-05
+HG002	mapq0_rate	14	295	0.5505	0.0000	0.4083	5e-05
+HG002	max_indel_share	14	295	0.1031	0.0000	0.1012	5e-05
+KSA001	mapq0_rate	22	306	0.8571	0.0000	0.6023	5e-05
+KSA001	max_indel_share	22	306	0.2163	0.0000	0.1995	5e-05
