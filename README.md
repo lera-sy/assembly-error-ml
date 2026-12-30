@@ -16,7 +16,7 @@ project turns that into a supervised learning problem.
 
 | Phase | What |
 |---|---|
-| 1a | **Labels.** Each assembly haplotype is aligned to both truth haplotypes. Every 10 kb window, in the assembly's own coordinates, gets: base errors, phasing differences (the other parent's exact base), indels, unaligned sequence, false duplications, and overlap with the truth's own low-confidence regions (excluded) |
+| 1a | **Labels.** Each assembly haplotype is aligned to both truth haplotypes, and differences are called with `paftools.js call` (as validated in hifiasm-vs-truth), which also reports each difference's assembly position. Every 10 kb window, in the assembly's own coordinates, gets: base errors; phasing differences (the other parent's exact allele, from the truth's own het sites); indels and their sizes; unaligned sequence; false duplications; and overlap with the truth's own low-confidence regions (excluded) |
 | 1b | **Read mapping.** The child's HiFi reads are mapped to both haplotypes of each assembly at once |
 | 2 | **Features without a truth.** Read depth and its spread, mapping quality, clipping, mismatches and mixed alleles; sequence context (GC, homopolymers, repeated k-mers); assembly k-mers missing from the reads |
 | 3 | **Models.** Gradient boosting baseline, then a small 1D CNN on per-base tracks. Whole chromosomes held out (no leakage between neighbouring windows); precision-recall and calibration |
@@ -51,5 +51,5 @@ The workflow uses the files kept from hifiasm-vs-truth (`config/config.yaml`, se
 snakemake labels --profile profiles/vsc -n
 sbatch --clusters=wice slurm/run_snakemake.slurm labels map_reads   # Phase 1
 sbatch --clusters=wice slurm/run_snakemake.slurm features           # Phase 2
-pytest -q tests            # synthetic checks of labels and features (needs mappy, pysam)
+PAFTOOLS="k8 /path/to/paftools.js" pytest -q tests   # synthetic checks (needs mappy, pysam)
 ```

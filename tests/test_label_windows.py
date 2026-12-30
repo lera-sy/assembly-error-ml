@@ -1,8 +1,11 @@
 """Synthetic check of label_windows.py: known phasing swaps, errors, a reversed contig,
-a duplicated segment and an unaligned piece, aligned for real with minimap2 (mappy)."""
+a duplicated segment and an unaligned piece, aligned for real with minimap2 (mappy) and
+called with paftools.js (set PAFTOOLS="k8 /path/to/paftools.js"; skipped if absent)."""
 import gzip
 import os
 import random
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -12,6 +15,45 @@ mappy = pytest.importorskip("mappy")
 HERE = os.path.dirname(__file__)
 SCRIPT = os.path.join(HERE, "..", "workflow", "scripts", "label_windows.py")
 COMP = str.maketrans("ACGT", "TGCA")
+PAFTOOLS = os.environ.get("PAFTOOLS") or (shutil.which("paftools.js") or "")
+if not PAFTOOLS:
+    pytest.skip("paftools.js not available (set PAFTOOLS)", allow_module_level=True)
+
+
+def paftools_call(tmp_path, name, ref_name, ref, paf_lines_):
+    fa = tmp_path / f"{name}.ref.fa"
+    fa.write_text(f">{ref_name}\n{ref}\n")
+    paf = sorted(paf_lines_, key=lambda l: (l.split("\t")[5], int(l.split("\t")[7])))
+    p = subprocess.run(shlex.split(PAFTOOLS) + ["call", "-l", "10000", "-L", "10000", "-f", str(fa), "-"],
+                       input="\n".join(paf) + "\n", capture_output=True, text=True, check=True)
+    out = tmp_path / f"{name}.vcf.gz"
+    with gzip.open(out, "wt") as fh:
+        fh.write(p.stdout)
+    return out
+
+
+def label(tmp_path, pat, mat, q):
+    """align q to both truths, call, make hets from truth vs truth, run label_windows"""
+    with open(tmp_path / "asm.fai", "w") as fh:
+        for k, v in q.items():
+            fh.write(f"{k}\t{len(v)}\t0\t0\t0\n")
+    args = []
+    truths = {"paternal": pat, "maternal": mat}
+    for name, ref in truths.items():
+        other = mat if name == "paternal" else pat
+        lines = paf_lines("T_" + name, ref, q)
+        with gzip.open(tmp_path / f"{name}.paf.gz", "wt") as fh:
+            fh.write("\n".join(lines) + "\n")
+        calls = paftools_call(tmp_path, f"calls_{name}", "T_" + name, ref, lines)
+        hets = paftools_call(tmp_path, f"hets_{name}", "T_" + name, ref,
+                             paf_lines("T_" + name, ref, {"other": other}))
+        args += ["--paf", f"{name}={tmp_path / (name + '.paf.gz')}", "--calls", f"{name}={calls}",
+                 "--hets", f"{name}={hets}"]
+    out = tmp_path / "w.tsv.gz"
+    subprocess.check_call([sys.executable, SCRIPT, "--fai", str(tmp_path / "asm.fai")] + args +
+                          ["--window", "10000", "--label", "t", "--out", str(out)])
+    rows = [l.rstrip("\n").split("\t") for l in gzip.open(out, "rt")]
+    return [dict(zip(rows[0], r)) for r in rows[1:]]
 
 
 def rc(s):
@@ -68,20 +110,7 @@ def run(tmp_path, rng):
         c4[p - 150_000] = mat[p]
     c4 = "".join(c4)
     q = {"c1": c1, "c2": c2, "c3": c3, "c4": c4}
-    with open(tmp_path / "asm.fai", "w") as fh:
-        for k, v in q.items():
-            fh.write(f"{k}\t{len(v)}\t0\t0\t0\n")
-    for name, ref in (("paternal", pat), ("maternal", mat)):
-        with gzip.open(tmp_path / f"{name}.paf.gz", "wt") as fh:
-            fh.write("\n".join(paf_lines("T_" + name, ref, q)) + "\n")
-    out = tmp_path / "w.tsv.gz"
-    subprocess.check_call([sys.executable, SCRIPT, "--fai", str(tmp_path / "asm.fai"),
-                           "--paf", f"paternal={tmp_path / 'paternal.paf.gz'}",
-                           "--paf", f"maternal={tmp_path / 'maternal.paf.gz'}",
-                           "--window", "10000", "--label", "t", "--out", str(out)])
-    rows = [l.rstrip("\n").split("\t") for l in gzip.open(out, "rt")]
-    hdr = rows[0]
-    return [dict(zip(hdr, r)) for r in rows[1:]], swaps, errs, e2
+    return label(tmp_path, pat, mat, q), swaps, errs, e2
 
 
 def test_labels(tmp_path):
@@ -122,18 +151,7 @@ def test_lost_repeat_allele(tmp_path):
         mat_l[p] = {"A": "C", "C": "G", "G": "T", "T": "A"}[mat_l[p]]
     mat = "".join(mat_l) + "CAG" * 35 + "".join(mat_r)
     asm = left + "CAG" * 35 + right             # paternal backbone, maternal repeat length
-    with open(tmp_path / "asm.fai", "w") as fh:
-        fh.write(f"h1\t{len(asm)}\t0\t0\t0\n")
-    for name, ref in (("paternal", pat), ("maternal", mat)):
-        with gzip.open(tmp_path / f"{name}.paf.gz", "wt") as fh:
-            fh.write("\n".join(paf_lines("T_" + name, ref, {"h1": asm})) + "\n")
-    out = tmp_path / "w.tsv.gz"
-    subprocess.check_call([sys.executable, SCRIPT, "--fai", str(tmp_path / "asm.fai"),
-                           "--paf", f"paternal={tmp_path / 'paternal.paf.gz'}",
-                           "--paf", f"maternal={tmp_path / 'maternal.paf.gz'}",
-                           "--window", "10000", "--label", "t", "--out", str(out)])
-    rows = [l.rstrip("\n").split("\t") for l in gzip.open(out, "rt")]
-    d = [dict(zip(rows[0], r)) for r in rows[1:]]
+    d = label(tmp_path, pat, mat, {"h1": asm})
     tot = lambda k: sum(int(r[k]) for r in d)
     assert {r["matched_truth"] for r in d} == {"paternal"}
     assert tot("indel_phase") == 1 and tot("indel_bp_phase") == 21 and tot("indel5_phase") == 1
