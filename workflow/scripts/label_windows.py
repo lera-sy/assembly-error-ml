@@ -5,8 +5,9 @@ Differences come from `paftools.js call -l 10000 -L 10000 -q 5 -f REF` (the meth
 hifiasm-vs-truth): variants only where exactly one alignment of >= 10 kb covers the truth.
 paftools writes each variant's assembly position (INFO QNAME, QSTART), so no own CIGAR walking.
 
-Per assembly contig, the *matched* truth haplotype is the one with more matching bases in the
-PAF; only calls against the matched truth are counted. A call is a *phasing difference* when
+Per assembly contig, the *matched* truth haplotype is the one with fewer substitutions per
+matching base (het SNVs separate the parents; indels and extra sequence are ignored for this);
+only calls against the matched truth are counted. A call is a *phasing difference* when
 the assembly carries exactly the other parent's allele:
   SNV    same truth position, REF and ALT as a heterozygous site (paftools call of the other
          truth haplotype against this one: --hets)
@@ -49,12 +50,14 @@ def kv(args, name):
 
 
 class Aln:
-    __slots__ = ("q", "qs", "qe", "strand", "t", "ts", "te", "matches", "blen", "mapq")
+    __slots__ = ("q", "qs", "qe", "strand", "t", "ts", "te", "matches", "blen", "mapq", "subs")
 
     def __init__(self, f):
         self.q, self.qs, self.qe, self.strand = f[0], int(f[2]), int(f[3]), f[4]
         self.t, self.ts, self.te = f[5], int(f[7]), int(f[8])
         self.matches, self.blen, self.mapq = int(f[9]), int(f[10]), int(f[11])
+        cs = next((x for x in f[12:] if x.startswith("cs:Z:")), "")
+        self.subs = cs.count("*")             # substitutions only: het SNVs separate the parents
 
     def t2q(self, t):
         frac = (t - self.ts) / max(1, self.te - self.ts)
@@ -207,10 +210,19 @@ def main(a):
     aln = {k: read_paf(v) for k, v in pafs.items()}
     hets = {k: read_hets(v) for k, v in hets_p.items()}
 
+    # matched truth = the one with fewer SUBSTITUTIONS per matching base. Not "more matching
+    # bases" or "higher identity": both flip when one truth has extra sequence (an insertion or
+    # a longer alignment), and a flipped contig turns every het site into a fake phasing swap.
+    # Het SNVs are what separate the parents, so substitution density decides.
     matched = {}
     for c in lengths:
-        m = {k: sum(x.matches for x in aln[k].get(c, [])) for k in aln}
-        matched[c] = max(m, key=m.get) if max(m.values()) > 0 else None
+        dens = {}
+        for k in aln:
+            xs = aln[k].get(c, [])
+            m = sum(x.matches for x in xs)
+            if m >= a.min_match_bp:
+                dens[k] = sum(x.subs for x in xs) / m
+        matched[c] = min(dens, key=dens.get) if dens else None
     # truth positions hit by >= 2 alignments of this haplotype, whatever contig they come from
     dup_all = {k: target_depth2([x for xs in aln[k].values() for x in xs]) for k in aln}
 
@@ -297,6 +309,7 @@ if __name__ == "__main__":
     p.add_argument("--window", type=int, default=10000)
     p.add_argument("--min-aln", type=int, default=10000)
     p.add_argument("--min-mapq", type=int, default=5)
+    p.add_argument("--min-match-bp", type=int, default=1000)
     p.add_argument("--long-indel", type=int, default=5)
     p.add_argument("--indel-slack", type=int, default=100)   # repeats: placement may differ
     p.add_argument("--label", required=True)

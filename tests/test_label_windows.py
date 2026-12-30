@@ -157,3 +157,21 @@ def test_lost_repeat_allele(tmp_path):
     assert tot("indel_phase") == 1 and tot("indel_bp_phase") == 21 and tot("indel5_phase") == 1
     assert tot("indel_err") == 0 and tot("snv_phase") == 0
     assert int(d[1]["indel5_phase"]) == 1                          # in the window holding the repeat
+
+
+
+def test_matched_by_identity_not_length(tmp_path):
+    """A paternal contig that also contains 5 kb present only in the maternal truth: by matching
+    bases it would look maternal, by identity it is paternal. Its het sites must not count."""
+    rng = random.Random(5)
+    R = lambda n: "".join(rng.choice("ACGT") for _ in range(n))
+    a, extra, b = R(40_000), R(5_000), R(40_000)
+    pat = a + b
+    mat_a, mat_b = list(a), list(b)
+    for p in rng.sample(range(1000, 39_000), 60):
+        mat_a[p] = {"A": "C", "C": "G", "G": "T", "T": "A"}[mat_a[p]]
+    mat = "".join(mat_a) + extra + "".join(mat_b)
+    asm = a + extra + b                      # paternal alleles, plus the maternal-only insertion
+    d = label(tmp_path, pat, mat, {"h1": asm})
+    assert {r["matched_truth"] for r in d} == {"paternal"}
+    assert sum(int(r["snv_phase"]) for r in d) == 0
