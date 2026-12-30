@@ -107,3 +107,35 @@ def test_labels(tmp_path):
     assert s("c4", "snv_phase") == 0 and s("c4", "scored_bp") == 0   # short alignment: not scored
     assert 79_000 <= s("c1", "scored_bp") <= 81_000                  # all but the duplicated 20 kb
     assert s("c1", "dup_bp") >= 19_000                              # both copies are marked
+
+
+def test_lost_repeat_allele(tmp_path):
+    """HTT-like case: the paternal truth has 28 CAG, the maternal 35; the assembly's paternal
+    haplotype carries 35 (the maternal allele). Expected: one 21 bp phasing indel."""
+    rng = random.Random(11)
+    R = lambda n: "".join(rng.choice("ACGT") for _ in range(n))
+    left, right = R(15_000), R(15_000)
+    pat = left + "CAG" * 28 + right
+    mat_l, mat_r = list(left), list(right)
+    hets = sorted(rng.sample(range(500, 14_500), 40))           # 40 het SNVs: clearly paternal overall
+    for p in hets:
+        mat_l[p] = {"A": "C", "C": "G", "G": "T", "T": "A"}[mat_l[p]]
+    mat = "".join(mat_l) + "CAG" * 35 + "".join(mat_r)
+    asm = left + "CAG" * 35 + right             # paternal backbone, maternal repeat length
+    with open(tmp_path / "asm.fai", "w") as fh:
+        fh.write(f"h1\t{len(asm)}\t0\t0\t0\n")
+    for name, ref in (("paternal", pat), ("maternal", mat)):
+        with gzip.open(tmp_path / f"{name}.paf.gz", "wt") as fh:
+            fh.write("\n".join(paf_lines("T_" + name, ref, {"h1": asm})) + "\n")
+    out = tmp_path / "w.tsv.gz"
+    subprocess.check_call([sys.executable, SCRIPT, "--fai", str(tmp_path / "asm.fai"),
+                           "--paf", f"paternal={tmp_path / 'paternal.paf.gz'}",
+                           "--paf", f"maternal={tmp_path / 'maternal.paf.gz'}",
+                           "--window", "10000", "--label", "t", "--out", str(out)])
+    rows = [l.rstrip("\n").split("\t") for l in gzip.open(out, "rt")]
+    d = [dict(zip(rows[0], r)) for r in rows[1:]]
+    tot = lambda k: sum(int(r[k]) for r in d)
+    assert {r["matched_truth"] for r in d} == {"paternal"}
+    assert tot("indel_phase") == 1 and tot("indel_bp_phase") == 21 and tot("indel5_phase") == 1
+    assert tot("indel_err") == 0 and tot("snv_phase") == 0
+    assert int(d[1]["indel5_phase"]) == 1                          # in the window holding the repeat

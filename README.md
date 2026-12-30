@@ -22,6 +22,20 @@ project turns that into a supervised learning problem.
 | 3 | **Models.** Gradient boosting baseline, then a small 1D CNN on per-base tracks. Whole chromosomes held out (no leakage between neighbouring windows); precision-recall and calibration |
 | 4 | **Benchmarks and transfer.** Against rule-based flaggers (Flagger, NucFlag) on the same windows; trained on HG002 (independent truth), tested on KSA001 (different read quality, a daughter) |
 
+**Named test cases: lost repeat alleles.** The companion repeat project
+([repeat-expansion-methylation](https://github.com/lera-sy/repeat-expansion-methylation)) found
+that at several disease repeats, hifiasm puts the same allele on both haplotypes although the
+reads show two. In HG002 HTT, for example, the truth has 84 and 105 bp, and all three assemblies
+have 105 and 105. `config/repeat_loci.tsv` lists the 56 catalog loci in every assembly haplotype,
+marking which are lost. Two things follow:
+
+- **Labels:** the labels record indel sizes. A lost allele is one ≥5 bp phasing indel.
+- **Feature:** one truth-free feature targets exactly this: the largest share of reads in a
+  window carrying the same ≥5 bp indel.
+
+The 7 loci with lost alleles (HG002: HTT, LRP12, SAMD12; KSA001: CNBP, RAPGEF2, STARD7, TBP) are
+**never used in training**. They are evaluated as named cases.
+
 **Label caveat for KSA001:** its reference was built from the same HiFi reads, so its labels are
 *differences against the reference*, not certain errors. Training uses HG002 only.
 

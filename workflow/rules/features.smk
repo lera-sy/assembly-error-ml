@@ -158,3 +158,25 @@ rule build_dataset:
         "python -I workflow/scripts/build_dataset.py --labels {input.labels} --fasta {input.fa} --hap {wildcards.hap} "
         "--mosdepth {input.q0} --mosdepth-q20 {input.q20} --reads {input.reads} --vcf {input.vcf} "
         "--kmers {input.kmers} --window {params.w} --out {output} 2> {log}"
+
+
+rule repeat_loci:
+    """Disease-repeat loci from the repeat project as named test cases (never used in training)."""
+    input:
+        loci="config/repeat_loci.tsv",
+        ds=expand(f"{WORK}/dataset/{{trio}}.{{mode}}.{{hap}}.tsv.gz", trio=TRIOS, mode=MODES, hap=HAPS),
+    output:
+        windows="results/repeat_loci/windows.tsv",
+        test="results/repeat_loci/lost_allele_test.tsv",
+    params:
+        d=f"{WORK}/dataset",
+    log:
+        "logs/features/repeat_loci.log",
+    conda:
+        "../envs/python.yaml"
+    resources:
+        runtime=60,
+        mem_mb=8000,
+    shell:
+        "python -I workflow/scripts/check_repeat_loci.py --loci {input.loci} --dataset-dir {params.d} "
+        "--out-windows {output.windows} --out-test {output.test} 2> {log}"

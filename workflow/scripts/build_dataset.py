@@ -121,7 +121,8 @@ def main(a):
         hdr = fin.readline().rstrip("\n").split("\t")
         feats = ["gc", "hp10", "n_bp", "log_contig_len", "dist_end", "depth", "depth_q20", "rel_depth",
                  "frac_q0_depth", "starts", "supp_rate", "mapq0_rate", "mean_mapq", "clip_events",
-                 "nm_rate", "het_calls", "homalt_calls", "indel_calls", "asm_only_kmer_bp"]
+                 "nm_rate", "het_calls", "homalt_calls", "indel_calls", "asm_only_kmer_bp",
+                 "max_indel_reads", "max_indel_share", "max_indel_len"]
         out.write("\t".join(hdr + feats) + "\n")
         for line in fin:
             f = line.rstrip("\n").split("\t")
@@ -137,7 +138,9 @@ def main(a):
                    f"{r.get('n_mapq0', 0) / st:.4f}" if st else "0",
                    f"{r.get('mapq_sum', 0) / st:.2f}" if st else "0", int(r.get("clip_events", 0)),
                    f"{r.get('nm_sum', 0) / r['aln_bp']:.6f}" if r.get("aln_bp") else "0",
-                   v[0], v[1], v[2], km.get(key, 0)]
+                   v[0], v[1], v[2], km.get(key, 0),
+                   int(r.get("max_indel_reads", 0)), f"{r.get('max_indel_share', 0):.4f}",
+                   int(r.get("max_indel_len", 0))]
             out.write("\t".join(f + [str(x) for x in row]) + "\n")
     print(f"[info] median depth {med:.1f}", file=sys.stderr)
     return 0

@@ -23,6 +23,8 @@ turn random mismatches into fake phasing differences). For every window the scri
   indel_err       indels vs the matched truth with no indel in the other parent within 5 bp
   indel_phase     indels vs the matched truth where the other parent matches there
                   (ambiguous in homopolymers; kept separate from SNVs)
+  indel5_err/_phase    as indel_err/_phase, only indels of >= --long-indel bp (default 5)
+  indel_bp_err/_phase  total indel bases (e.g. a lost repeat allele: one 21 bp event)
   scored_bp       bases where differences vs the matched truth were scored (single, long alignment)
   multi_bp        bases covered by >= 2 alignments to the matched truth (not scored)
   m_subs_all      all substitutions vs the matched truth, scored or not (divergence indicator)
@@ -59,7 +61,8 @@ class Aln:
         self.subs, self.indels = [], []
 
     def walk(self):
-        """Query positions (0-based, forward strand of the query) of substitutions and indels."""
+        """Query positions (0-based, forward strand of the query) of substitutions, and
+        (position, signed length) of indels: + bases only in the assembly, - only in the truth."""
         t = self.ts
         fwd = self.strand == "+"
         q = self.qs if fwd else self.qe - 1
@@ -76,10 +79,10 @@ class Aln:
                 q += step
             elif c == "+":  # bases in the query only
                 n = len(tok) - 1
-                self.indels.append(q if fwd else q - n + 1)
+                self.indels.append((q if fwd else q - n + 1, n))
                 q += step * n
             else:  # '-' bases in the target only
-                self.indels.append(q if fwd else q + 1)
+                self.indels.append((q if fwd else q + 1, -(len(tok) - 1)))
                 t += len(tok) - 1
         self.cs = None  # free memory
 
@@ -247,7 +250,8 @@ def main(a):
 
     W = a.window
     cols = ["aligned_bp", "unaligned_bp", "dup_bp", "issue_bp", "snv_err", "snv_phase",
-            "indel_err", "indel_phase", "scored_bp", "multi_bp", "m_subs_all"]
+            "indel_err", "indel_phase", "scored_bp", "multi_bp", "m_subs_all",
+            "indel5_err", "indel5_phase", "indel_bp_err", "indel_bp_phase"]
     with gzip.open(a.out, "wt") as fh:
         fh.write("\t".join(["label", "contig", "start", "end", "matched_truth"] + cols) + "\n")
         for c, L in lengths.items():
@@ -271,7 +275,7 @@ def main(a):
                 m_ok = subtract(intersect(m_one, m_long), m_multi_t)
                 o_ok = subtract(intersect(o_one, o_long), o_multi_t)
                 o_subs = set(p for x in o_alns for p in x.subs)
-                o_ind = sorted(p for x in o_alns for p in x.indels)
+                o_ind = sorted(p for x in o_alns for p, _ in x.indels)
                 for s_, e_ in m_cov:
                     add_interval(cnt["aligned_bp"], s_, e_, W)
                 for s_, e_ in m_ok:
@@ -294,19 +298,23 @@ def main(a):
                             continue
                         ph = covered(o_ok, p) and p not in o_subs
                         cnt["snv_phase" if ph else "snv_err"][p // W] += 1
-                    for p in x.indels:
+                    for p, ln in x.indels:
                         if not covered(m_ok, p):
                             continue
                         k = bisect.bisect_left(o_ind, p - 5)
                         near = k < len(o_ind) and o_ind[k] <= p + 5
-                        ph = covered(o_ok, p) and not near
-                        cnt["indel_phase" if ph else "indel_err"][p // W] += 1
+                        kind = "phase" if covered(o_ok, p) and not near else "err"
+                        cnt["indel_" + kind][p // W] += 1
+                        cnt["indel_bp_" + kind][p // W] += abs(ln)
+                        if abs(ln) >= a.long_indel:
+                            cnt["indel5_" + kind][p // W] += 1
             else:
                 add_interval(cnt["unaligned_bp"], 0, L, W)
             for i in range(n):
                 s, e = i * W, min(L, (i + 1) * W)
                 fh.write("\t".join([a.label, c, str(s), str(e), mt or "none"]
-                                   + [str(min(cnt[x][i], e - s)) if x.endswith("_bp") else str(cnt[x][i])
+                                   + [str(min(cnt[x][i], e - s)) if x.endswith("_bp") and not x.startswith("indel_bp")
+                                      else str(cnt[x][i])
                                       for x in cols]) + "\n")
     return 0
 
@@ -319,6 +327,7 @@ if __name__ == "__main__":
     p.add_argument("--window", type=int, default=10000)
     p.add_argument("--min-aln", type=int, default=10000)
     p.add_argument("--min-mapq", type=int, default=5)
+    p.add_argument("--long-indel", type=int, default=5)
     p.add_argument("--label", required=True)
     p.add_argument("--out", required=True)
     sys.exit(main(p.parse_args()))

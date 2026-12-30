@@ -54,9 +54,17 @@ rule features:
         expand(f"{WORK}/dataset/{{trio}}.{{mode}}.{{hap}}.tsv.gz", trio=TRIOS, mode=MODES, hap=HAPS),
 
 
+rule repeat_loci_check:
+    """Named test cases: lost repeat alleles (from lera-sy/repeat-expansion-methylation)."""
+    input:
+        "results/repeat_loci/windows.tsv",
+        "results/repeat_loci/lost_allele_test.tsv",
+
+
 rule all:
     default_target: True
     input:
         rules.labels.input,
         rules.map_reads.input,
         rules.features.input,
+        rules.repeat_loci_check.input,

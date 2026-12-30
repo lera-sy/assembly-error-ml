@@ -30,7 +30,10 @@ def test_read_features_and_dataset(tmp_path):
         add("r2", 0, 500, "600S400M", mapq=0)        # long left clip at 500 (window 0)
         add("r3", 0, 1200, "500M700S")               # long right clip at 1700 (window 1)
         add("r4", 0, 1300, "300M", flag=2048)        # supplementary
+        add("r7", 0, 2000, "200M21D300M", mapq=0)   # same 21 bp deletion in two MAPQ-0 reads
+        add("r8", 0, 2050, "150M21D300M", mapq=0)
         add("r5", 0, 2100, "300M", flag=256)         # secondary: ignored
+        add("r9", 0, 2100, "100M8I300M")           # another indel, one read
         add("r6", 1, 50, "500M", mapq=20, nm=10)
     pysam.index(bam)
     rf = tmp_path / "reads.tsv.gz"
@@ -42,7 +45,9 @@ def test_read_features_and_dataset(tmp_path):
     w0, w1, w2 = d[("hap1#c1", "0")], d[("hap1#c1", "1000")], d[("hap1#c1", "2000")]
     assert (w0["n_start"], w0["n_mapq0"], w0["clip_events"], w0["nm_sum"]) == ("2", "1", "1", "4")
     assert (w1["n_start"], w1["n_supp"], w1["clip_events"]) == ("2", "1", "1")
-    assert w2["n_start"] == "0"                                    # secondary skipped
+    assert w2["n_start"] == "3"                                    # r7-r9; r5 (secondary) skipped
+    assert (w2["max_indel_reads"], w2["max_indel_len"]) == ("2", "-21")
+    assert float(w2["max_indel_share"]) == pytest.approx(2 / 3, rel=1e-3)
 
     # dataset for hap1: labels + the other inputs
     with gzip.open(tmp_path / "lab.tsv.gz", "wt") as f:
